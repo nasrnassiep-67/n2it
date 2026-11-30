@@ -1,5 +1,9 @@
 package za.co.n2it.phone
 
+import android.view.WindowManager
+import android.os.Build
+import android.app.KeyguardManager
+import android.app.Activity
 import android.content.Context
 import android.provider.ContactsContract
 import androidx.activity.compose.BackHandler
@@ -24,6 +28,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,6 +51,46 @@ private val dndTime = java.text.SimpleDateFormat("EEE d MMM, HH:mm", java.util.L
 /** True while a call is up but the user left the call screen to use the rest of the app. */
 private val callMinimised = mutableStateOf(false)
 
+/*
+ * Lock screen (0.3.25, 2026-11-13, Nathier: "if the phone is locked you can still use the softphone"; a lost or stolen
+ * phone could call out on the extension). The manifest had showWhenLocked + turnScreenOn on the whole activity, so once
+ * open over the lock screen the keypad, contacts and settings worked without unlocking. Now:
+ *  - the app shows over the lock screen only while a call rings or is up (applyLockMode), the screen is woken only for a
+ *    ringing call; when the call ends the phone is simply locked again;
+ *  - leaving the call screen while locked (minimise, Back, Transfer, Add participant) asks for the PIN / fingerprint
+ *    first (unlockThen), then carries on;
+ *  - if the phone locks during a call while the user is elsewhere in the app, waking it shows only the call screen and
+ *    closes an open Transfer / Add participant screen (onLockedResume).
+ */
+private val lockedResumes = mutableIntStateOf(0)
+
+private fun Context.keyguardLocked() = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+
+/** Run [action] now if the phone is unlocked; else ask Android to unlock (PIN / fingerprint) and run it once unlocked. */
+fun Context.unlockThen(action: () -> Unit) {
+    val activity = this as? Activity
+    if (activity == null || !keyguardLocked()) { action(); return }
+    getSystemService(KeyguardManager::class.java).requestDismissKeyguard(activity, object : KeyguardManager.KeyguardDismissCallback() {
+        override fun onDismissSucceeded() { action() }
+    })
+}
+
+/** Over the lock screen only during a call; wake the screen only while it rings. */
+fun Activity.applyLockMode(inCall: Boolean, ringing: Boolean) {
+    if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(inCall); setTurnScreenOn(ringing) }
+    else {
+        @Suppress("DEPRECATION") val flags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+        @Suppress("DEPRECATION") val wake = WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+        if (inCall) window.addFlags(flags) else window.clearFlags(flags)
+        if (ringing) window.addFlags(wake) else window.clearFlags(wake)
+    }
+}
+
+/** MainActivity.onResume: shown over the lock screen during a call = only the call screen, no open picker. */
+fun onLockedResume(ctx: Context) {
+    if (SipManager.call.value != null && ctx.keyguardLocked()) { callMinimised.value = false; lockedResumes.intValue++ }
+}
+
 /** Dial from the app: with a call already up, hold it and ring [number] (ready to merge or transfer). */
 private fun dial(number: String) {
     if (SipManager.call.value != null) { SipManager.addParticipant(number); callMinimised.value = false }
@@ -63,7 +110,9 @@ fun App(onSignedIn: () -> Unit, onSignedOut: () -> Unit) {
     LaunchedEffect(call == null, call?.state == CallState.IncomingReceived) {
         if (call == null || call?.state == CallState.IncomingReceived) minimised = false
     }
-    if (call != null && !minimised) { CallScreen(call!!, onMinimise = { minimised = true }); return }
+    val ringing = call?.state == CallState.IncomingReceived
+    LaunchedEffect(call != null, ringing) { (ctx as? Activity)?.applyLockMode(call != null, ringing) }
+    if (call != null && !minimised) { CallScreen(call!!, onMinimise = { ctx.unlockThen { minimised = true } }); return }
     if (!loggedIn) {
         LoginScreen { loggedIn = true; onSignedIn() }
     } else {
@@ -75,12 +124,26 @@ fun App(onSignedIn: () -> Unit, onSignedOut: () -> Unit) {
     }
 }
 
+/**
+ * Time since the call was answered, "0:42", "12:05", "1:02:09"; null before the answer. Ticks once a second while shown
+ * (2026-11-12, Nathier: the apps had no call timer). Keeps counting on hold; each call (consult, conference) has its own start.
+ */
+@Composable
+fun callTimer(since: Long): String? {
+    if (since <= 0L) return null
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(since) { while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(1000L - now % 1000L) } }
+    val s = ((now - since) / 1000L).coerceAtLeast(0L)
+    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+}
+
 @Composable
 private fun ReturnToCallBar(call: CallInfo, onClick: () -> Unit) {
     Surface(color = Green, modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Row(Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Call, null, tint = Color.White); Spacer(Modifier.width(10.dp))
-            Text((if (call.onHold) "On hold: " else "On call: ") + (call.name ?: call.number) + " · tap to return",
+            val t = callTimer(call.connectedAt)
+            Text((if (call.onHold) "On hold: " else "On call: ") + (call.name ?: call.number) + (t?.let { " · $it" } ?: "") + " · tap to return",
                 color = Color.White, maxLines = 1)
         }
     }
@@ -196,10 +259,10 @@ fun signInProblem(o: SipManager.RegOutcome?, domain: String): String? = when (o)
     is SipManager.RegOutcome.Ok -> null
     is SipManager.RegOutcome.Failed -> when (o.code) {
         401, 403, 407 -> "Wrong extension or password. Check them and try again."
-        404 -> "Extension not found at $domain."
+        404 -> "Extension not found. Check your company code and extension."
         else -> "The PBX refused the sign-in (${o.reason.ifBlank { o.code.toString() }})."
     }
-    null -> "No answer from $domain. Check the company code and your internet connection."
+    null -> "No answer. Check the company code and your internet connection."
 }
 
 @Composable
@@ -210,9 +273,14 @@ fun LoginScreen(done: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(if (wasRefused) "Wrong extension or password. Sign in again." else null) }
     val scope = rememberCoroutineScope()
-    // Navy brand screen in light and dark mode alike; the form sits on a white card
-    Column(Modifier.fillMaxSize().background(LoginNavy).padding(24.dp).systemBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.weight(1f))
+    // Navy brand screen in light and dark mode alike; the form sits on a white card.
+    // 0.3.27: the screen lifts above the keyboard (imePadding) and scrolls, so a tall keyboard (SwiftKey) no longer hides
+    // the password field; with the keyboard closed it looks as before (card centred, support + version at the bottom).
+    BoxWithConstraints(Modifier.fillMaxSize().background(LoginNavy).systemBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceBetween) {
+        Spacer(Modifier.height(0.dp))
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
         androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.novamo_logo), null, Modifier.size(84.dp))
         Spacer(Modifier.height(14.dp))
         Text("Novamo", fontSize = 34.sp, color = Color.White)
@@ -222,7 +290,7 @@ fun LoginScreen(done: () -> Unit) {
                 Column(Modifier.padding(20.dp)) {
                     OutlinedTextField(acc.tenant, { acc = acc.copy(tenant = it) }, label = { Text("Company code") },
                         singleLine = true, modifier = Modifier.fillMaxWidth(),
-                        supportingText = { Text(if (acc.domain.isEmpty()) "Your company code, or the full server address" else "Connects to ${acc.domain}") })
+                        supportingText = { Text("Your company code") })
                     OutlinedTextField(acc.user, { acc = acc.copy(user = it) }, label = { Text("Extension") },
                         singleLine = true, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                     PasswordField(acc.password, { acc = acc.copy(password = it) }, Modifier.fillMaxWidth())
@@ -240,8 +308,17 @@ fun LoginScreen(done: () -> Unit) {
                 }
             }
         }
-        Spacer(Modifier.weight(1f))
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(16.dp))
+        Text("support@novamo.co.za", fontSize = 13.sp, color = Color.White.copy(alpha = 0.85f),
+            textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
+            modifier = Modifier.clickable {
+                runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_SENDTO, android.net.Uri.parse("mailto:support@novamo.co.za"))) }
+            }.padding(vertical = 8.dp))
         MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme()) { VersionText() }
+        }
+    }
     }
 }
 
@@ -470,7 +547,7 @@ fun SettingsTab(onSignOut: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
         StatusRow(); Spacer(Modifier.height(4.dp)); DndButton(); Spacer(Modifier.height(8.dp))
         OutlinedTextField(acc.tenant, { acc = acc.copy(tenant = it) }, label = { Text("Client (e.g. yourcompany)") },
-            singleLine = true, modifier = Modifier.fillMaxWidth(), supportingText = { Text(acc.domain) })
+            singleLine = true, modifier = Modifier.fillMaxWidth(), supportingText = { Text(acc.tenant) })
         OutlinedTextField(acc.user, { acc = acc.copy(user = it) }, label = { Text("Extension") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         PasswordField(acc.password, { acc = acc.copy(password = it) }, Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -591,7 +668,7 @@ private fun AccountsSection(onActiveChanged: (Account) -> Unit, onNoneLeft: () -
             modifier = Modifier.clickable(enabled = !isActive && !inCall) { use(a) },
             leadingContent = { RadioButton(selected = isActive, onClick = if (isActive || inCall) null else ({ use(a) })) },
             headlineContent = { Text("Extension ${a.user}") },
-            supportingContent = { Text(a.domain + if (isActive) " · active" else "") },
+            supportingContent = { Text(a.tenant + if (isActive) " · active" else "") },
             trailingContent = { TextButton({ leaving = a }, enabled = !inCall) { Text("Log out", color = Red) } })
     }
     OutlinedButton({ adding = true }, enabled = !inCall, modifier = Modifier.fillMaxWidth()) {
@@ -602,7 +679,7 @@ private fun AccountsSection(onActiveChanged: (Account) -> Unit, onNoneLeft: () -
         AlertDialog(
             onDismissRequest = { leaving = null },
             title = { Text("Log out of extension ${a.user}?") },
-            text = { Text("${a.domain} is removed from this phone. You can add it again later with its password.") },
+            text = { Text("${a.tenant} is removed from this phone. You can add it again later with its password.") },
             confirmButton = { TextButton({
                 leaving = null
                 val wasActive = a.sameAs(active)
@@ -626,7 +703,7 @@ private fun AddAccountDialog(onDismiss: () -> Unit, onAdd: (Account) -> Unit) {
         title = { Text("Add account") },
         text = { Column {
             OutlinedTextField(a.tenant, { a = a.copy(tenant = it) }, label = { Text("Company code") }, singleLine = true,
-                supportingText = { Text(if (a.domain.isEmpty()) "e.g. yourcompany" else "Connects to ${a.domain}") })
+                supportingText = { Text("e.g. yourcompany") })
             OutlinedTextField(a.user, { a = a.copy(user = it) }, label = { Text("Extension") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             PasswordField(a.password, { a = a.copy(password = it) })
@@ -647,20 +724,26 @@ private fun AddAccountDialog(onDismiss: () -> Unit, onAdd: (Account) -> Unit) {
 
 @Composable
 fun CallScreen(call: CallInfo, onMinimise: () -> Unit) {
+    val ctx = LocalContext.current
     val muted by SipManager.muted.collectAsState()
     var pad by remember { mutableStateOf(false) }
     var transferTo by remember { mutableStateOf<Boolean?>(null) }  // null = closed, false = blind, true = attended
     var adding by remember { mutableStateOf(false) }
+    // the phone locked during the call: an open Transfer / Add participant screen closes (it lists contacts and dials)
+    val locks by lockedResumes
+    LaunchedEffect(locks) { if (locks > 0) { transferTo = null; adding = false } }
     val connected = call.onHold || call.state == CallState.StreamsRunning || call.state == CallState.Connected
     val ringingIn = call.state == CallState.IncomingReceived
-    val label = if (call.conference) "Conference · ${call.participants.size + 1} people" else when (call.state) {
+    val timer = callTimer(call.connectedAt)
+    val label = (if (call.conference) "Conference · ${call.participants.size + 1} people" else when (call.state) {
         CallState.IncomingReceived -> "Incoming call"
         CallState.OutgoingInit, CallState.OutgoingProgress -> "Calling…"
         CallState.OutgoingRinging, CallState.OutgoingEarlyMedia -> "Ringing…"
         CallState.StreamsRunning, CallState.Connected -> "Connected"
         CallState.Paused, CallState.Pausing -> "On hold"
         else -> ""
-    }
+    }) + (if (timer != null && connected) " · $timer" else "")
+    Box(Modifier.fillMaxSize()) {   // 0.3.24: the Transfer / Add participant screens are drawn over the call screen in here
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         // Back to contacts/keypad with the call still up; the green bar (or the notification) brings it back.
         BackHandler(enabled = !ringingIn, onBack = onMinimise)
@@ -697,9 +780,9 @@ fun CallScreen(call: CallInfo, onMinimise: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                 if (!call.conference) {
                     FilledTonalIconToggleButton(call.onHold, { SipManager.toggleHold() }, Modifier.size(64.dp)) { Icon(Icons.Default.Pause, "Hold") }
-                    FilledTonalIconButton({ transferTo = false }, Modifier.size(64.dp)) { Icon(Icons.Default.PhoneForwarded, "Transfer") }
+                    FilledTonalIconButton({ ctx.unlockThen { transferTo = false } }, Modifier.size(64.dp)) { Icon(Icons.Default.PhoneForwarded, "Transfer") }
                 }
-                FilledTonalIconButton({ adding = true }, Modifier.size(64.dp)) { Icon(Icons.Default.PersonAdd, "Add participant") }
+                FilledTonalIconButton({ ctx.unlockThen { adding = true } }, Modifier.size(64.dp)) { Icon(Icons.Default.PersonAdd, "Add participant") }
             }
             if (call.consulting) {
                 Spacer(Modifier.height(12.dp))
@@ -730,11 +813,11 @@ fun CallScreen(call: CallInfo, onMinimise: () -> Unit) {
         onBlind = { SipManager.blindTransfer(it); transferTo = null },
         onConsult = { SipManager.consult(it); transferTo = null })
     val notice by SipManager.notice.collectAsState()
-    val ctx = LocalContext.current
     LaunchedEffect(notice) {
         notice?.let { android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_LONG).show(); SipManager.clearNotice() }
     }
     if (adding) AddParticipantDialog(call.conference, onDismiss = { adding = false }, onAdd = { SipManager.addParticipant(it); adding = false })
+    }
 }
 
 /** Conference: the space between the status line and the buttons, split evenly between the people (up to 4);
@@ -910,7 +993,8 @@ private fun shortLabel(s: String) = if (s.length > 18) s.take(17).trimEnd() + "�
  * saved), so a typed number needs one press of the button and a tapped contact visibly changes something.
  */
 @Composable
-private fun NumberOrContact(book: ContactBook, target: String, onChange: (String) -> Unit) {
+private fun NumberOrContact(book: ContactBook, target: String, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
+    val keyboard = LocalSoftwareKeyboardController.current
     val company = book.company
     val phone = book.phone
     val q = target.trim()
@@ -920,7 +1004,7 @@ private fun NumberOrContact(book: ContactBook, target: String, onChange: (String
     val list = (company.filter(::matches).map { it to true } + phone.filter(::matches).map { it to false }).take(60)
     val number = dialable(target)
     val who = book.whois(target)
-    Column {
+    Column(modifier) {
         OutlinedTextField(target, onChange, label = { Text("Name, extension or number") }, singleLine = true,
             modifier = Modifier.fillMaxWidth())
         if (number != null) Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(8.dp),
@@ -936,9 +1020,11 @@ private fun NumberOrContact(book: ContactBook, target: String, onChange: (String
             }
         }
         // a list that only repeats the person named above would just be a second thing to tap
-        if (list.isNotEmpty() && !(who != null && list.size == 1)) LazyColumn(Modifier.heightIn(max = 260.dp).padding(top = 4.dp)) {
+        // the list takes the room between the box and the buttons and scrolls (2026-11-12, Nathier: in the old pop-up the
+        // keyboard covered the list and the buttons); a tap puts the keyboard away so the buttons are in reach
+        if (list.isNotEmpty() && !(who != null && list.size == 1)) LazyColumn(Modifier.weight(1f).padding(top = 4.dp)) {
             items(list) { (c, isCompany) ->
-                ListItem(modifier = Modifier.clickable { onChange(SipManager.cleanNumber(c.number)) },
+                ListItem(modifier = Modifier.clickable { onChange(SipManager.cleanNumber(c.number)); keyboard?.hide() },
                     leadingContent = { Icon(if (isCompany) Icons.Default.Business else Icons.Default.Person, null) },
                     headlineContent = { Text(c.name) }, supportingContent = { Text(c.number) })
             }
@@ -950,25 +1036,52 @@ private var companyCache: List<PhoneContact> = emptyList()
 /** What the Call / Transfer buttons dial: the typed number, or nothing when the box holds a name search. */
 private fun dialable(target: String) = SipManager.cleanNumber(target).takeIf { n -> n.isNotBlank() && target.none { it.isLetter() } || '@' in target }
 
+/**
+ * Add participant / Transfer as a full screen (2026-11-12, Nathier: the small pop-up was covered by the keyboard on
+ * Android; iOS scrolls and lights its button up once a contact is picked). Title and Cancel at the top, the number box
+ * and the matching contacts in the middle, the action buttons pinned just above the keyboard (imePadding); the buttons
+ * are grey until there is someone to call and turn green / filled once there is.
+ */
+@Composable
+private fun PickerScreen(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit,
+                         actions: @Composable RowScope.() -> Unit) {
+    // 0.3.24 (2026-11-13, Nathier's screenshots, Honor 90 + SwiftKey): as a Dialog window (0.3.22 edge-to-edge, 0.3.23
+    // fitted + MATCH_PARENT) the screen was a full display tall but started under the status bar, so the buttons hung off
+    // the bottom, and the keyboard covered them (the dialog window was not resized). Now it is a full-screen layer over the
+    // call screen in the activity itself: the same system-bar and keyboard insets as the call screen (activity is
+    // adjustResize in the manifest), Back closes it like the dialog did.
+    BackHandler(onBack = onDismiss)
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    TextButton(onDismiss) { Text("Cancel") }
+                }
+                Spacer(Modifier.height(8.dp))
+                Column(Modifier.weight(1f).fillMaxWidth(), content = content)
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), content = actions)
+            }
+    }
+}
+
 @Composable
 private fun AddParticipantDialog(inConference: Boolean, onDismiss: () -> Unit, onAdd: (String) -> Unit) {
     var target by remember { mutableStateOf("") }
     val book = rememberContactBook()
     val number = dialable(target)
     val name = number?.let { book.whois(target)?.name?.ifBlank { null } ?: it }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Add participant") },
-        text = { Column {
-            NumberOrContact(book, target) { target = it }
-            Spacer(Modifier.height(8.dp))
-            Text(if (inConference) "They join the conference when they answer."
-                else "The current call goes on hold. Tap Merge calls once they answer.", style = MaterialTheme.typography.bodySmall)
-        } },
-        confirmButton = { TextButton({ number?.let(onAdd) }, enabled = number != null) {
+    PickerScreen("Add participant", onDismiss, content = {
+        NumberOrContact(book, target, Modifier.weight(1f)) { target = it }
+        Text(if (inConference) "They join the conference when they answer."
+            else "The current call goes on hold. Tap Merge calls once they answer.", style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 8.dp))
+    }) {
+        Button({ number?.let(onAdd) }, enabled = number != null, modifier = Modifier.weight(1f).height(52.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Green)) {
+            Icon(if (inConference) Icons.Default.PersonAdd else Icons.Default.Call, null); Spacer(Modifier.width(8.dp))
             Text(if (name == null) (if (inConference) "Add" else "Call") else (if (inConference) "Add " else "Call ") + shortLabel(name), maxLines = 1)
-        } },
-        dismissButton = { TextButton(onDismiss) { Text("Cancel") } })
+        }
+    }
 }
 
 @Composable
@@ -976,11 +1089,15 @@ private fun TransferDialog(onDismiss: () -> Unit, onBlind: (String) -> Unit, onC
     var target by remember { mutableStateOf("") }
     val book = rememberContactBook()
     val number = dialable(target)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Transfer to") },
-        text = { NumberOrContact(book, target) { target = it } },
-        confirmButton = { TextButton({ number?.let(onBlind) }, enabled = number != null) { Text("Blind") } },
-        dismissButton = { Row { TextButton({ number?.let(onConsult) }, enabled = number != null) { Text("Consult first") }
-            TextButton(onDismiss) { Text("Cancel") } } })
+    PickerScreen("Transfer to", onDismiss, content = {
+        NumberOrContact(book, target, Modifier.weight(1f)) { target = it }
+    }) {
+        OutlinedButton({ number?.let(onConsult) }, enabled = number != null, modifier = Modifier.weight(1f).height(52.dp)) {
+            Text("Consult first", maxLines = 1)
+        }
+        Button({ number?.let(onBlind) }, enabled = number != null, modifier = Modifier.weight(1f).height(52.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Green)) {
+            Icon(Icons.Default.PhoneForwarded, null); Spacer(Modifier.width(8.dp)); Text("Transfer now", maxLines = 1)
+        }
+    }
 }

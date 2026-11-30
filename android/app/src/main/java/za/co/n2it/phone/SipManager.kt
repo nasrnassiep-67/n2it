@@ -30,7 +30,9 @@ enum class CallState {
 
 data class CallInfo(val number: String, val state: CallState, val incoming: Boolean, val onHold: Boolean = false, val consulting: Boolean = false,
                     val conference: Boolean = false, val participants: List<Participant> = emptyList(), val name: String? = null,
-                    val operator: Boolean = false)
+                    val operator: Boolean = false,
+                    /** When this call was answered (ms, 0 = not yet): the call screen counts from it (2026-11-12, Nathier). */
+                    val connectedAt: Long = 0L)
 /** One other person in a conference (the conference screen gives each one a card). [id] is the SIP Call-ID. */
 /** [name] is the caller ID name the PBX sent (e.g. "Nasr" for 1002), when there is one. */
 data class Participant(val id: String, val number: String, val status: Status, val name: String? = null) {
@@ -120,6 +122,8 @@ object SipManager : SipUa.Events {
     /** The call in front of the user: the one not on hold. */
     private fun currentCall() = liveCalls().firstOrNull { it.state != CallState.IncomingReceived && !it.localHold }
     private fun ringingCall() = liveCalls().firstOrNull { it.state == CallState.IncomingReceived && !it.answering }
+    /** A call ringing in (silenced or not); used by the push banner. */
+    fun hasRingingCall() = started && ringingCall() != null
 
     /** Mirror the calls into UI state: one call, or a held call plus a consult call. */
     private fun publish() {
@@ -131,14 +135,15 @@ object SipManager : SipUa.Events {
                 if (it.answered) Participant.Status.OnHold else Participant.Status.Ringing, it.name) }
             val people = confPeople + ringing
             _call.value = CallInfo(people.joinToString(", ") { it.name ?: it.number }, conf.state, false,
-                conf.localHold, consulting = others.any { it.answered && !it.autoMerge }, conference = true, participants = people, operator = confOperator)
+                conf.localHold, consulting = others.any { it.answered && !it.autoMerge }, conference = true, participants = people, operator = confOperator,
+                connectedAt = liveCalls().filter { it.connectedAt > 0 }.minOfOrNull { it.connectedAt } ?: 0L)   // from the first answer, not the merge
             return
         }
         val live = liveCalls().filter { !it.transferring || liveCalls().size == 1 }
         val c = currentCall() ?: ringingCall() ?: live.firstOrNull()
         if (c == null) { _call.value = null; return }
         _call.value = CallInfo(c.number, c.state, c.incoming, c.state == CallState.Paused || c.state == CallState.Pausing,
-            live.size > 1, name = c.name)
+            live.size > 1, name = c.name, connectedAt = c.connectedAt)
     }
 
     private fun setState(c: Call, s: CallState) {
@@ -466,11 +471,11 @@ object SipManager : SipUa.Events {
                 setState(c, CallState.StreamsRunning)
                 if (c.hangupWanted) hangupCall(c)
             }
-            else -> fail(c, when (res.status) {
-                486, 600 -> "Busy"; 480 -> "Not available"; 404, 484 -> "Number not found"; 487 -> null
-                403 -> "Not allowed"; 408 -> "No answer"; 488 -> "Audio not accepted"; 503 -> res.reason.ifEmpty { "Not connected" }
-                else -> "${res.status} ${res.reason}".trim()
-            })
+            else -> {
+                val why = failWords(res.status)
+                fail(c, why)
+                if (why != null) CallFailReport.send(appContext, res.status, res.reason, why, c.number, c.callId)
+            }
         }
     }
 
@@ -482,6 +487,23 @@ object SipManager : SipUa.Events {
     }
 
     private fun ack(c: Call, res: SipMsg) { c.dialog?.let { ua.send(ua.inDialog(it, "ACK", res.cseq)) } }
+
+    /** Short words for a failed call (Nathier 2026-11-26): never the carrier's raw reply such as "482 Loop Detected",
+     *  which is isvoip's no-answer timeout. The real code goes to the PBX (CallFailReport), listed in Call trace.
+     *  Same table in iOS SipManager.swift and desktop app.js. null = the caller cancelled, say nothing. */
+    fun failWords(code: Int): String? = when (code) {
+        487 -> null
+        486, 600 -> "Busy"
+        603 -> "Declined"
+        480 -> "Not available"
+        408, 482 -> "No answer"
+        404, 410, 484, 604 -> "Number not found"
+        403 -> "Not allowed"
+        401, 407 -> "Sign-in problem, sign in again"
+        488, 606 -> "Audio not accepted"
+        in 500..599 -> "Can't connect right now, try again"
+        else -> "Call couldn't be connected"
+    }
 
     /** The call could not be made: say why (busy, rejected…) on the call screen instead of it just vanishing. */
     private fun fail(c: Call, why: String?) {

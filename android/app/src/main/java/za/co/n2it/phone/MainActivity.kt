@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onResume() { super.onResume(); SipManager.checkDnd(); SipManager.refresh() }
+    override fun onResume() { super.onResume(); SipManager.checkDnd(); SipManager.refresh(); onLockedResume(this) }
 
     // Answer from the incoming-call notification
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleAnswer(intent) }
@@ -106,8 +106,10 @@ class MainActivity : ComponentActivity() {
     private fun askBatteryExemption() {
         val pm = getSystemService(PowerManager::class.java)
         val prefs = getSharedPreferences("n2it", MODE_PRIVATE)
-        if (pm.isIgnoringBatteryOptimizations(packageName) || prefs.getBoolean("battery_asked", false)) return
-        prefs.edit().putBoolean("battery_asked", true).apply()
+        // 0.3.28: asked once more ("battery_asked_2") on phones that still optimise the app. A sleeping app on Samsung /
+        // Honor rang without the pop-up banner (2026-11-17).
+        if (pm.isIgnoringBatteryOptimizations(packageName) || prefs.getBoolean("battery_asked_2", false)) return
+        prefs.edit().putBoolean("battery_asked", true).putBoolean("battery_asked_2", true).apply()
         try {
             startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         } catch (e: ActivityNotFoundException) {
@@ -123,7 +125,7 @@ private fun CrashScreen(text: String, onContinue: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(20.dp)) {
         Text("Novamo stopped last time", style = MaterialTheme.typography.titleLarge)
-        Text("Please tap Copy and send this to N2IT, then Continue.", Modifier.padding(vertical = 8.dp))
+        Text("Please tap Copy and send this to your support contact, then Continue.", Modifier.padding(vertical = 8.dp))
         Row {
             Button({ clipboard.setText(AnnotatedString(text)) }) { Text("Copy") }
             Spacer(Modifier.width(12.dp))
