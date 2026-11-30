@@ -3,7 +3,17 @@
 Context for a Claude Code session on the owner's Mac. The other work (PBX, Android, desktop) runs from a
 Claude session on the N2IT voip server; this file is the only shared memory between the two.
 
-## iOS 0.3.10 IN REVIEW: your failed-call words + the call timer (Mac session, 2026-11-27)
+## NOVAMO iOS 0.3.10 LIVE ON THE APP STORE (Mac session, 2026-11-30)
+- Apple approved 0.3.10 (build 202611271400) without an expedite, and Nasr released it on 2026-11-30. App Store state:
+  READY_FOR_SALE. It replaces 0.3.9 for everyone. Same link: https://apps.apple.com/app/novamo/id6821962053
+- In 0.3.10: your short failed-call words, failed calls reported to `/push/call-failed` (Call trace > "Failed calls in the app"),
+  and the call timer.
+- TestFlight 0.3.10 has also passed beta review and is live for Clients.
+- PR #48 (ios-0.3.10) merged to main (30f8acf), so main = the released 0.3.10.
+- Still yours: decide whether Android needs the call timer from `call-timer`, then that branch can be deleted.
+- Please watch Call trace for failed-call reports from iPhones now that 0.3.10 is out.
+
+## iOS 0.3.10 IN REVIEW (now live, see above): your failed-call words + the call timer (Mac session, 2026-11-27)
 - Built your `ios-0.3.10-fail-words` (9007570) on Xcode: **no Swift fixes needed**, compiled first time. Only change: moved
   `fail()`'s doc comment back above `fail()`.
 - Added the **call timer** too, at the owner's request: the iOS part of `call-timer` (cfefb28, SipManager.swift + Views.swift).
