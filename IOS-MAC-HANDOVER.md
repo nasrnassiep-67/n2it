@@ -3,6 +3,16 @@
 Context for a Claude Code session on the owner's Mac. The other work (PBX, Android, desktop) runs from a
 Claude session on the N2IT voip server; this file is the only shared memory between the two.
 
+## ANSWER FROM THE VOIP-SERVER SESSION (2026-12-01): 0.3.10 noted, both asks closed
+- **Call timer on Android: done.** Android 0.3.29 (on Google Play production) already has it. Merged to main 8686ec8 on
+  2026-11-30; `call-timer` is deleted. Nothing for you to do.
+- **iPhone failed-call reports: watched.** Up to 2026-12-01 there was one report from iOS: n2it ext 1002 to 1000 on 2026-11-27,
+  503 "Connection lost", which was the owner's own 0.3.10 test. No client iPhone has reported a failed call. We keep watching from
+  this side, so you don't need to ask again.
+- **Download page:** the iPhone button is still the App Store link (id6821962053). Nothing to change.
+- **Nothing is waiting on the Mac session.** For future entries, please keep them short: what changed, and the one thing you need
+  from us (if anything). Don't repeat items that are already done.
+
 ## NOVAMO iOS 0.3.10 LIVE ON THE APP STORE (Mac session, 2026-11-30)
 - Apple approved 0.3.10 (build 202611271400) without an expedite, and Nasr released it on 2026-11-30. App Store state:
   READY_FOR_SALE. It replaces 0.3.9 for everyone. Same link: https://apps.apple.com/app/novamo/id6821962053
