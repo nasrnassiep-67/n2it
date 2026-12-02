@@ -2,7 +2,7 @@
 
 How N2IT handles personal information on our website, our hosted phone system and the Novamo app (formerly N2IT Phone).
 
-Last updated: 7 November 2026
+Last updated: 2 December 2026
 
 ## 1. Who we are and what this policy covers
 
@@ -40,7 +40,7 @@ Novamo lets you make and take calls on your company extension from your phone. I
 | Information | Why we use it | Where it is kept |
 | --- | --- | --- |
 | Company code, extension number and extension password | To sign you in to your company’s phone system | On your phone (iPhone Keychain or Android secure storage), and on our PBX as part of your extension |
-| Push token (a random code Apple gives your iPhone) | To wake the app and ring your phone when it is locked | On our PBX, linked to your extension, until you sign out or it stops working |
+| Push token (a random code Apple gives your iPhone, or Google gives your Android phone) | To wake the app and ring your phone when it is locked | On our PBX, linked to your extension, until you sign out or it stops working |
 | Phone numbers and names of callers, and the people you call | To connect calls and show who is calling | Shown on your phone and in the phone’s call list; call records are kept on our PBX |
 | The sound of your calls | To carry the call | Sent live over an encrypted connection, not stored, unless your company turned on call recording |
 | Your phone’s IP address and app version | To connect calls, stop password guessing and fix faults | In our PBX logs |
@@ -55,7 +55,9 @@ Permissions the app asks for:
 
 The app does not collect your location, photos, browsing or other apps’ data. It does not track you across other companies’ apps or websites.
 
-**Push notifications.** When someone calls your extension and your iPhone is locked, our PBX sends a wake-up message through Apple Push Notification service. The message contains the caller’s name and number and your extension number, so your phone can show who is calling.
+**Push notifications.** When someone calls your extension and your iPhone is locked, our PBX sends a wake-up message through Apple Push Notification service. The message contains the caller’s name and number and your extension number, so your phone can show who is calling. On Android, our PBX sends a wake-up message through Google Firebase Cloud Messaging. It says only that there is a call, and contains no caller details.
+
+**Connecting calls.** To connect call audio across networks, the app contacts a Google connection server (STUN) during calls. That server sees your phone’s IP address, but not your audio or call details.
 
 **Signing out.** When you sign out, the app deletes your sign-in details from the phone and our PBX deletes its push token. Deleting the app also removes everything it stored on the phone.
 
@@ -68,12 +70,13 @@ Before Novamo is on the App Store, we install test versions on registered iPhone
 We do not sell personal information or share it for advertising. We share it only:
 
 - with **Apple** (Apple Push Notification service and TestFlight), to ring locked iPhones and to install test versions of the app
+- with **Google** (Firebase Cloud Messaging and a STUN connection server), to wake the app on Android phones when a call comes in, and to help connect call audio
 - with the **telephone network providers** that carry calls to and from outside numbers, which receive the numbers needed to connect each call
 - with **Cloudflare**, which protects and delivers our website and checks that form senders are people
 - with **your employer**, if they are our client, who can see call records and voicemail for their own extensions
 - when the law requires it
 
-**Outside South Africa.** Apple processes push messages and test-device details in the United States. Cloudflare, which protects our website, processes visitors’ IP addresses and requests on its global network. Under POPIA section 72, we send this information only to the extent needed for these services. Apple and Cloudflare are bound by their own privacy terms and data protection law.
+**Outside South Africa.** Apple processes push messages and test-device details in the United States. Google processes Android wake-up messages and call connection requests on its global network, including the United States. Cloudflare, which protects our website, processes visitors’ IP addresses and requests on its global network. Under POPIA section 72, we send this information only to the extent needed for these services. Apple, Google and Cloudflare are bound by their own privacy terms and data protection law.
 
 ## 6. How we protect information
 
@@ -83,7 +86,7 @@ Our PBX runs on servers that N2IT manages. Sign-in and push requests use encrypt
 
 | Information | Kept for |
 | --- | --- |
-| Push token | Until you sign out, or Apple reports it is no longer valid |
+| Push token | Until you sign out, or Apple or Google reports it is no longer valid |
 | iPhone registration (UDID) records | Until the app is on the App Store, or you ask us to remove them |
 | Call records, voicemail and any call recordings | As agreed with your employer, and as long as the law requires |
 | Server logs | A limited time, for security and fault finding |
